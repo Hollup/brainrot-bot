@@ -1,0 +1,23 @@
+{
+  "name": "brainrot-bot",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "ts-node src/test.ts",
+    "voice": "ts-node src/test-voice.ts",
+    "render": "ts-node src/render.ts"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.8.0",
+    "dotenv": "^16.4.0",
+    "fluent-ffmpeg": "^2.1.3",
+    "openai": "^6.33.0",
+    "twitter-api-v2": "^1.29.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/fluent-ffmpeg": "^2.1.28",
+    "@types/node": "^20.0.0",
+    "ts-node": "^10.9.0",
+    "typescript": "^5.4.0"
+  }
+}

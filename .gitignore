@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Environment — never commit real keys
+.env
+
+# Build output
+dist/
+
+# Runtime data
+data/
+tmp/
+output.mp4
+last-script.txt
+
+# Assets (large binaries / copyrighted media — add your own)
+assets/
+
+# Claude Code memory
+memory/
+CLAUDE.md
+
+# OS
+.DS_Store
+Thumbs.db

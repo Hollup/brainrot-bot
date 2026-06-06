@@ -1,0 +1,74 @@
+We Used Autoresearch on Our AI Skill, It Taught Us to Write Better Tests 
+Autoresearch has generated a lot of excitement since Karpathy released the package, even he himself finding 20 improvements to code he'd hand-tuned for months. It's designed for optimizing code, but the underlying principle applies more broadly. After seeing this post online, it made us wonder: how well would it do optimizing the Langfuse skill?
+
+What is Autoresearch?
+Autoresearch is a minimal ~630-line Python script that automates the experimentation loop. An outer "optimizer" agent reads a target file, generates a hypothesis for how to improve it, and makes changes. An inner loop then runs the modified file against an evaluator that scores the result. If the score improves, the change is kept; if not, it's discarded. This repeats indefinitely, you just kill it when you're done.
+The result is hands-off iteration at machine speed. Karpathy reported ~12 experiments per hour, meaning ~100 experiments overnight.
+
+The Setup for Autoresearching the Langfuse Skill
+The Langfuse skill is quite broad. It has instructions for general best practices, and detailed guidance for specific use cases. To contain the scope, we decided to focus specifically on the prompt migration use case.
+bash
+skills/langfuse
+|---SKILL.md
+|---references
+        |---instrumentation.md
+        |---prompt-migration.md
+        |---...
+The specific prompt migration instructions are in references/prompt-migration.md.
+To make this approach work for an AI skill instead of code, we made a couple of adaptations to the autoresearch setup:
+We used the following target function:
+score = (correctness * 0.5) + (completeness * 0.3) + (efficiency * 0.2)
+Correctness is determined using static code checks: original prompts removed, get_prompt() and .compile() present, label="production" used, prompts created in Langfuse with correct content, {{var}} syntax, correct type
+Completeness is measured as the fraction of expected prompts actually migrated
+Efficiency is bonus/penalty based on number of agent turns
+We also added a stopping criterion, which was not present in the original project: the loop stops after 5 consecutive experiments with no improvement.
+Test Case Repositories
+We built 6 test codebases of increasing difficulty. In each experiment, the agent runs the skill against all 6 and the evaluator scores the results.
+For each case we have an expected.json defining exactly what the evaluator checks: which prompts should exist in Langfuse, which variables they should have, which patterns should be gone from the code.
+
+Before and After
+You can see what the skill looked like before and after 14 experiments here. As you can see, the tone and degree of freedom for the agent is completely 
+In summary, these things changed:
+We didn't accept all the updates
+The target score went from 0.35 to 0.824, but as we'll see below, not all of these changes are improvements.
+You can see the changes we cherry-picked and committed to the real skill in this PR. The rest was discarded.
+
+Digging Into the Results
+The agent ran 14 experiments total. There were instances where autoresearch found something useful, and where it optimized for the test harness instead of actual usage.
+Where it Did Well
+1. The double-brace CRITICAL warning
+Across multiple experiments, the agent kept uploading prompts to Langfuse with {var} instead of {{var}}. Langfuse uses double curly braces for variable substitution — single braces get treated as literal text.
+The original skill mentioned this too, but it was tucked away in a table row. Autoresearch escalated it twice: first to inline instructions, then to a **CRITICAL** bold warning at the top of the prompt creation step. Each escalation improved the score.
+2. The inventory step
+On complex cases (12 prompts across 9 files), the agent would often start modifying code before it had a full picture of what needed to change, and then miss prompts or lose track.
+Autoresearch added an explicit step: "Before writing ANY code, make a complete list of every prompt you found" with 6 required fields (name, source file, code file to refactor, type, variables, prompt content). This forced the agent to plan before acting. Case 04 went from erratic results to consistently scoring above 0.88. Planning before acting is obvious advice for humans; turns out agents need it spelled out.
+
+Where it Did Something Irrelevant or Harmful
+1. Skipping doc fetching
+The main skill file says "Documentation First: always fetch current docs before writing code" because Langfuse updates frequently. Autoresearch changed this to "For tasks covered by a reference file, follow that file directly." This saves turns and improves the efficiency score. It also means the skill will silently use outdated instructions when the API changes. While this improved executions for the test harness today, it will break in production tomorrow.
+2. Removing the approval gate and switching to curl
+This was autoresearch's single biggest score improvement — cases 01-03 went from 0.00 correctness to 1.00 in one experiment. The original skill had a step where the agent presents its migration plan and waits for user approval before modifying code. In the autoresearch harness, there's no human, so that approval never comes and the agent just plans forever. Removing it makes the skill worse for its actual use case, where you probably want to review what it's about to do.
+Similarly, autoresearch switched from langfuse.create_prompt() (Python SDK) to raw curl commands against the REST API, because pip install langfuse would fail in the sandboxed test environments. In real user repositories where langfuse is already installed, the SDK is cleaner and less error-prone.
+This was not completely the agent's fault. It's a good example of how not spending enough time on making the agent harness representative for the real world led to suboptimal results.
+3. Removing subprompts and trace linking
+The original skill had full sections on identifying shared text across prompts (subprompts) and linking prompts to traces for observability. Autoresearch removed both entirely. Why? Because none of the 6 test cases covered these features. If it's not measured, it gets cut. From a product perspective, these are features users actually need — the skill now can't help with a common post-migration step.
+
+Your Target Function and Agent Harness are Everything
+Autoresearch optimizes for exactly what you measure given the context you execute in. If your target function has gaps, it will find and exploit them. The community around autoresearch has been raising this same concern: it's Goodhart's Law at machine speed. Whatever metric you expose, the agent will exploit it relentlessly.
+Next to that, common criticism of autoresearch in the broader community is validation set overfitting. Run hundreds of experiments against a fixed set of test cases, and you end up optimizing for quirks of that specific data.
+The problem is: most people will not build a complete enough target function. We didn't.
+For a skill that does one narrow thing, it's feasible to build a target function that covers the full surface area. And autoresearch will probably give you great results. For example, Shopify's Tobi Lutke applied autoresearch to their Liquid templating engine — a narrow, well-defined optimization target — and got 53% faster rendering and 61% fewer memory allocations from 93 automated commits. He still noted the overfitting though.
+For broad skills like this one, the surface area is too large to get everything into the target function and harness. So treat the output as inspiration. And spend enough time on the preparation. The workflow is not "run it and commit the result." It's:
+Spend enough time on the setup to get the harness and target function right. As the community around autoresearch has noted, the human job moves from "can you implement this?" to "can you write a good program.md that produces useful research?"
+Let it run
+Review critically: read every change, understand why it was made, ask whether it's a real improvement or a harness/target function artifact
+Cherry-pick the relevant improvements, discard the overfitting
+The bottom line: review it like a junior engineer's PR. They'll have good ideas mixed with bad ones. Some changes will be insightful. Others will be shortcuts that happen to pass the tests, like removing the approval gate, switching to curl. In ambiguous settings like this, it's your job to separate them.
+
+Would We Do It Again?
+Yes. Despite everything above, autoresearch was definitely useful.
+It tested the skill far more than we ever would have manually: 14 experiments across 6 codebases, dozens of full agent runs. It surfaced failure modes we hadn't considered (the double-brace issue, the planning-before-acting problem). It's valuable to have a process that stress-tests your skill from angles you wouldn't have thought of.
+Using autoresearch for Prompt Optimization
+Beyond skills, the same pattern could apply to prompt optimization. We've explored prompt improvement workflows before, and automating that loop with autoresearch is a natural next step. Though the same caveats apply: if your evaluation dataset is too narrow or your target function too simple, you'll overfit just as efficiently.
+
+This blogpost is has also been published on the Langfuse Blog. Check it out for more articles like this.
